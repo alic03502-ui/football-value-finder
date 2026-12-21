@@ -1,26 +1,47 @@
 # Football Value Finder
 
-Football betting value analysis using Python and Streamlit.
+A Streamlit football odds scanner using GOAL API and The Odds API.
 
 ## Features
 
-- Worldwide fixture discovery
-- Automatic bookmaker odds
-- Manual odds input
-- Statistical probability engine
-- Expected value calculations
-- Fractional Kelly staking
-- Persistent bet tracking
-- ROI reporting
+- Daily football fixtures.
+- Historical results and match statistics.
+- Bookmaker odds comparison.
+- Fair odds and estimated probabilities.
+- Expected value ranking.
+- Confidence-based unit recommendations.
+- SQLite bet tracking.
+- Performance monitoring.
+- CSV exports.
 
 ## Installation
 
+Install dependencies:
+
 pip install -r requirements.txt
+
+Create:
+
+.streamlit/secrets.toml
+
+Add your GOAL API and Odds API credentials.
+
+Run:
 
 streamlit run app.py
 
-## API configuration
+## Deployment
 
-Add API keys to Streamlit Secrets.
+1. Upload all project files to GitHub.
+2. Connect the repository to Streamlit Community Cloud.
+3. Add your API credentials in Streamlit Secrets.
+4. Deploy app.py.
 
-Never upload API keys to GitHub.
+## Important
+
+Market availability depends on the odds provider and bookmaker.
+
+The model skips markets when it cannot calculate a probability from
+the available historical statistics.
+
+Backtest and validate all markets before using real money.
