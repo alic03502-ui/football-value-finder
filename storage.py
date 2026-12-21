@@ -1,95 +1,164 @@
-
 import sqlite3
 from pathlib import Path
 from datetime import datetime
 
-DB = Path("data/value_finder.db")
+DATABASE = Path("data/value_finder.db")
 
 
 def connect():
-    DB.parent.mkdir(exist_ok=True)
 
-    connection = sqlite3.connect(DB)
+    DATABASE.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
 
-    return connection
-
-
-def initialize():
-    with connect() as db:
-        db.execute("""
-        CREATE TABLE IF NOT EXISTS bets (
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS recommendations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created TEXT,
-            fixture TEXT,
+            created_at TEXT,
+            fixture_date TEXT,
             home TEXT,
             away TEXT,
             market TEXT,
             selection TEXT,
+            line REAL,
+            bookmaker TEXT,
             odds REAL,
             probability REAL,
+            fair_odds REAL,
             ev REAL,
-            stake REAL,
-            result TEXT DEFAULT 'PENDING',
-            profit REAL DEFAULT 0
+            sample INTEGER,
+            confidence TEXT,
+            units REAL,
+            status TEXT DEFAULT 'PENDING'
         )
-        """)
+    """)
+
+    connection.commit()
+
+    return connection
 
 
-def save_bet(fixture, market, selection, odds,
-             probability, ev, stake):
+def save_recommendations(recommendations, fixture_date):
 
-    with connect() as db:
-        db.execute("""
-        INSERT INTO bets (
-            created, fixture, home, away,
-            market, selection, odds,
-            probability, ev, stake
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    connection = connect()
+
+    for item in recommendations:
+
+        connection.execute("""
+            INSERT INTO recommendations (
+                created_at,
+                fixture_date,
+                home,
+                away,
+                market,
+                selection,
+                line,
+                bookmaker,
+                odds,
+                probability,
+                fair_odds,
+                ev,
+                sample,
+                confidence,
+                units,
+                status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
         """, (
             datetime.utcnow().isoformat(),
-            fixture["id"],
-            fixture["home"],
-            fixture["away"],
-            market,
-            selection,
-            odds,
-            probability,
-            ev,
-            stake
+            fixture_date,
+            item["home"],
+            item["away"],
+            item["market"],
+            item["selection"],
+            item["line"],
+            item["bookmaker"],
+            item["odds"],
+            item["probability"],
+            item["fair_odds"],
+            item["ev"],
+            item["sample"],
+            item["confidence"],
+            item["units"]
         ))
 
-
-def get_bets():
-    with connect() as db:
-        return [
-            dict(row)
-            for row in db.execute(
-                "SELECT * FROM bets ORDER BY id DESC"
-            ).fetchall()
-        ]
+    connection.commit()
+    connection.close()
 
 
-def settle_bet(bet_id, result):
-    with connect() as db:
-        row = db.execute(
-            "SELECT odds, stake FROM bets WHERE id=?",
-            (bet_id,)
-        ).fetchone()
+def get_all():
 
-        if row is None:
-            return
+    connection = connect()
 
-        if result == "WON":
-            profit = row["stake"] * (row["odds"] - 1)
-        elif result == "LOST":
-            profit = -row["stake"]
-        else:
-            profit = 0
+    result = connection.execute("""
+        SELECT *
+        FROM recommendations
+        ORDER BY created_at DESC
+    """).fetchall()
 
-        db.execute("""
-        UPDATE bets
-        SET result=?, profit=?
-        WHERE id=?
-        """, (result, profit, bet_id))
+    connection.close()
+
+    return [dict(row) for row in result]
+
+
+def settle_bet(bet_id, status):
+
+    if status not in ("WIN", "LOSS", "VOID"):
+        raise ValueError("Invalid settlement status.")
+
+    connection = connect()
+
+    connection.execute("""
+        UPDATE recommendations
+        SET status = ?
+        WHERE id = ?
+    """, (status, int(bet_id)))
+
+    connection.commit()
+    connection.close()
+
+
+def get_performance():
+
+    bets = get_all()
+
+    settled = [
+        bet for bet in bets
+        if bet["status"] in ("WIN", "LOSS", "VOID")
+    ]
+
+    wins = sum(
+        bet["status"] == "WIN"
+        for bet in settled
+    )
+
+    losses = sum(
+        bet["status"] == "LOSS"
+        for bet in settled
+    )
+
+    profit = 0.0
+    staked = 0.0
+
+    for bet in settled:
+
+        if bet["status"] == "WIN":
+            profit += bet["units"] * (bet["odds"] - 1)
+            staked += bet["units"]
+
+        elif bet["status"] == "LOSS":
+            profit -= bet["units"]
+            staked += bet["units"]
+
+    return {
+        "settled": len(settled),
+        "wins": wins,
+        "losses": losses,
+        "win_rate": wins / (wins + losses) if wins + losses else 0,
+        "profit": profit,
+        "roi": profit / staked if staked else 0
+            }
