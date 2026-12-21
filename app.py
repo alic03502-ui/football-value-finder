@@ -488,3 +488,4 @@ Sample size is not proof of predictive accuracy.
 This is a statistical baseline, not a calibrated or independently
 validated betting model. Backtesting and probability calibration
 are necessary before treating its estimates as reliable.
+""")
