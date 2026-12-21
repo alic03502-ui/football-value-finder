@@ -1,3 +1,4 @@
+
 import requests
 import streamlit as st
 
@@ -111,5 +112,4 @@ class GoalAPI:
         return _self.get(path)
 
     def test_connection(self):
-        return self.get("/leagues")            }
-        )    
+        return self.get("/leagues")
