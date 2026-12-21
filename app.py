@@ -3,10 +3,13 @@ import pandas as pd
 
 from datetime import date, timedelta
 
-from api_client import GoalAPI, OddsAPI
+from api_client import GoalAPI
 from data_engine import build_history
-from odds_engine import match_event, evaluate_fixture
-import storage
+from model_engine import (
+    analyse_fixture,
+    team_names,
+    fixture_id
+)
 
 
 st.set_page_config(
@@ -15,15 +18,19 @@ st.set_page_config(
     layout="wide"
 )
 
+
 st.title("⚽ Football Value Finder")
+
 st.caption(
-    "Football odds scanner · historical statistics · "
-    "probability estimates · value rankings"
+    "GOAL API historical analysis · Estimated probabilities · Fair odds"
 )
 
 
-with st.sidebar:
+# ---------------------------------------------------------
+# SIDEBAR
+# ---------------------------------------------------------
 
+with st.sidebar:
     st.header("Scanner settings")
 
     selected_date = st.date_input(
@@ -46,14 +53,6 @@ with st.sidebar:
         value=10
     )
 
-    minimum_ev = st.slider(
-        "Minimum estimated value (%)",
-        min_value=0.0,
-        max_value=20.0,
-        value=5.0,
-        step=0.5
-    )
-
     maximum_fixtures = st.slider(
         "Maximum fixtures to analyse",
         min_value=10,
@@ -62,231 +61,64 @@ with st.sidebar:
         step=10
     )
 
-    maximum_recommendations = st.slider(
-        "Maximum recommendations",
-        min_value=1,
-        max_value=50,
-        value=15
-    )
-
-    odds_regions = st.text_input(
-        "Bookmaker regions",
-        value="uk,eu"
-    )
-
     st.divider()
 
-    st.caption("High confidence: 2 units")
-    st.caption("Medium confidence: 1 unit")
-    st.caption("Low confidence: 0.5 units")
-    st.caption("No qualifying value: no bet")
+    st.caption("No bookmaker odds are requested.")
+    st.caption("No automatic EV or stake recommendations.")
 
+
+# ---------------------------------------------------------
+# MAIN TABS
+# ---------------------------------------------------------
 
 tabs = st.tabs([
     "Daily scanner",
-    "Recommendations",
-    "Bet tracker",
-    "Performance",
-    "Settings and market coverage"
+    "Fixture analysis",
+    "Market coverage",
+    "Methodology"
 ])
 
 
 # ---------------------------------------------------------
-# MARKET REQUESTS
-# ---------------------------------------------------------
-
-MARKET_GROUPS = [
-    [
-        "h2h",
-        "h2h_3_way",
-        "double_chance",
-        "draw_no_bet",
-        "spreads",
-        "alternate_spreads"
-    ],
-    [
-        "totals",
-        "alternate_totals",
-        "team_totals",
-        "btts"
-    ],
-    [
-        "totals_corners",
-        "alternate_totals_corners",
-        "team_totals_corners"
-    ],
-    [
-        "totals_cards",
-        "alternate_totals_cards",
-        "team_totals_cards"
-    ],
-    [
-        "h2h_1st_half",
-        "h2h_2nd_half",
-        "totals_1st_half",
-        "totals_2nd_half",
-        "btts_1st_half",
-        "btts_2nd_half"
-    ],
-    [
-        "totals_corners_1st_half",
-        "totals_corners_2nd_half",
-        "totals_cards_1st_half",
-        "totals_cards_2nd_half"
-    ]
-]
-
-
-def merge_events(events):
-
-    merged = {}
-
-    for event in events:
-
-        event_id = event.get("id")
-
-        if not event_id:
-            event_id = (
-                event.get("home_team"),
-                event.get("away_team"),
-                event.get("commence_time")
-            )
-
-        if event_id not in merged:
-            merged[event_id] = dict(event)
-            merged[event_id]["bookmakers"] = []
-            merged[event_id]["_bookmaker_map"] = {}
-
-        target = merged[event_id]
-
-        for bookmaker in event.get("bookmakers", []):
-
-            bookmaker_key = bookmaker.get(
-                "key",
-                bookmaker.get("title", "unknown")
-            )
-
-            if bookmaker_key not in target["_bookmaker_map"]:
-
-                copied = dict(bookmaker)
-                copied["markets"] = []
-
-                target["_bookmaker_map"][bookmaker_key] = copied
-                target["bookmakers"].append(copied)
-
-            target_book = target["_bookmaker_map"][bookmaker_key]
-
-            existing_markets = {
-                market.get("key")
-                for market in target_book["markets"]
-            }
-
-            for market in bookmaker.get("markets", []):
-
-                if market.get("key") not in existing_markets:
-                    target_book["markets"].append(market)
-
-    output = []
-
-    for event in merged.values():
-        event.pop("_bookmaker_map", None)
-        output.append(event)
-
-    return output
-
-
-def download_odds(odds_api, regions):
-
-    sports = odds_api.sports()
-
-    soccer = [
-        sport
-        for sport in sports
-        if sport.get("group", "").lower() == "soccer"
-        and sport.get("active", True)
-        and not sport.get("has_outrights", False)
-    ]
-
-    all_events = []
-    errors = []
-
-    progress = st.progress(0)
-
-    total = max(1, len(soccer) * len(MARKET_GROUPS))
-    completed = 0
-
-    for sport in soccer:
-
-        for group in MARKET_GROUPS:
-
-            try:
-
-                result = odds_api.odds(
-                    sport["key"],
-                    group,
-                    regions
-                )
-
-                all_events.extend(result)
-
-            except Exception as error:
-
-                errors.append(
-                    f'{sport.get("title", sport["key"])}: {error}'
-                )
-
-            completed += 1
-            progress.progress(min(1.0, completed / total))
-
-    progress.empty()
-
-    return merge_events(all_events), soccer, errors
-
-
-# ---------------------------------------------------------
-# DAILY SCANNER
+# SCANNER
 # ---------------------------------------------------------
 
 with tabs[0]:
 
-    st.subheader("Daily football value scanner")
+    st.subheader("Daily football scanner")
 
     st.write(
-        "The scanner checks the fixture list, retrieves bookmaker "
-        "prices and analyses historical data. Unsupported markets "
-        "are skipped rather than assigned invented probabilities."
+        "The app retrieves fixtures from GOAL API, loads completed "
+        "historical matches, and calculates probabilities only where "
+        "the required historical data is available."
     )
 
     if st.button(
-        "SCAN FOOTBALL",
+        "SCAN FIXTURES",
         type="primary",
         use_container_width=True
     ):
 
         try:
-
             goal_api = GoalAPI()
-            odds_api = OddsAPI()
 
-            with st.spinner("Loading today's fixtures..."):
-
+            with st.spinner("Loading fixtures from GOAL API..."):
                 fixtures = goal_api.fixtures(
                     selected_date.isoformat()
                 )
 
             if not fixtures:
-
                 st.warning(
-                    "The GOAL API returned no fixtures for this date. "
-                    "Check the fixture endpoint and date format."
+                    "GOAL API returned no fixtures for this date. "
+                    "Check the fixture endpoint and selected date."
                 )
 
-            else:
+                st.session_state.pop("last_scan", None)
 
+            else:
                 fixtures = fixtures[:maximum_fixtures]
 
                 with st.spinner("Loading historical results..."):
-
                     start_date = (
                         selected_date - timedelta(days=history_days)
                     ).isoformat()
@@ -296,17 +128,19 @@ with tabs[0]:
                     ).isoformat()
 
                     historical_results = []
-
                     offset = 0
 
-                    for _ in range(10):
-
+                    # Retrieve historical results in batches.
+                    for _ in range(15):
                         batch = goal_api.results(
                             start_date,
                             end_date,
                             200,
                             offset
                         )
+
+                        if not batch:
+                            break
 
                         historical_results.extend(batch)
 
@@ -315,39 +149,19 @@ with tabs[0]:
 
                         offset += 200
 
-                with st.spinner(
-                    "Downloading available bookmaker markets..."
-                ):
+                all_markets = []
+                fixture_reports = []
 
-                    odds_events, competitions, odds_errors = download_odds(
-                        odds_api,
-                        odds_regions
-                    )
-
-                recommendations = []
-                matched_fixtures = 0
-                analysed_fixtures = 0
                 history_errors = 0
+                analysed_fixtures = 0
+                fixtures_without_history = 0
 
                 progress = st.progress(0)
 
                 for index, fixture in enumerate(fixtures):
-
-                    event = match_event(
-                        fixture,
-                        odds_events
-                    )
-
-                    if event is None:
-                        progress.progress(
-                            (index + 1) / len(fixtures)
-                        )
-                        continue
-
-                    matched_fixtures += 1
+                    home, away = team_names(fixture)
 
                     try:
-
                         history = build_history(
                             goal_api,
                             fixture,
@@ -355,19 +169,42 @@ with tabs[0]:
                             history_matches
                         )
 
-                        analysed_fixtures += 1
+                        if not history:
+                            fixtures_without_history += 1
+                        else:
+                            analysed_fixtures += 1
 
-                        candidates = evaluate_fixture(
-                            fixture,
-                            event,
-                            history,
-                            minimum_ev
-                        )
+                            markets = analyse_fixture(
+                                fixture,
+                                history
+                            )
 
-                        recommendations.extend(candidates)
+                            all_markets.extend(markets)
 
-                    except Exception:
+                        fixture_reports.append({
+                            "Fixture ID": fixture_id(fixture),
+                            "Match": f"{home} vs {away}",
+                            "Historical matches": len(history),
+                            "Markets calculated": len(
+                                markets if history else []
+                            ),
+                            "Status": (
+                                "Analysed"
+                                if history
+                                else "No usable history"
+                            )
+                        })
+
+                    except Exception as error:
                         history_errors += 1
+
+                        fixture_reports.append({
+                            "Fixture ID": fixture_id(fixture),
+                            "Match": f"{home} vs {away}",
+                            "Historical matches": 0,
+                            "Markets calculated": 0,
+                            "Status": f"Error: {str(error)[:100]}"
+                        })
 
                     progress.progress(
                         (index + 1) / len(fixtures)
@@ -375,52 +212,35 @@ with tabs[0]:
 
                 progress.empty()
 
-                # Remove duplicate selections across bookmaker feeds.
-                best = {}
+                results_df = pd.DataFrame(all_markets)
 
-                for item in recommendations:
-
-                    key = (
-                        item["fixture_id"],
-                        item["market_key"],
-                        item["selection"],
-                        item["description"],
-                        item["line"]
+                if not results_df.empty:
+                    results_df = results_df.drop_duplicates(
+                        subset=[
+                            "Match",
+                            "Market",
+                            "Selection",
+                            "Line"
+                        ]
                     )
 
-                    if (
-                        key not in best
-                        or item["odds"] > best[key]["odds"]
-                    ):
-                        best[key] = item
-
-                recommendations = sorted(
-                    best.values(),
-                    key=lambda x: x["ev"],
-                    reverse=True
-                )[:maximum_recommendations]
-
-                if recommendations:
-
-                    storage.save_recommendations(
-                        recommendations,
-                        selected_date.isoformat()
+                    results_df = results_df.sort_values(
+                        by=["Match", "Market", "Line"],
+                        na_position="last"
                     )
 
                 st.session_state["last_scan"] = {
+                    "date": selected_date.isoformat(),
                     "fixtures": len(fixtures),
-                    "history": len(historical_results),
-                    "events": len(odds_events),
-                    "competitions": len(competitions),
-                    "matched": matched_fixtures,
+                    "historical_results": len(historical_results),
                     "analysed": analysed_fixtures,
-                    "history_errors": history_errors,
-                    "recommendations": recommendations,
-                    "odds_errors": odds_errors
+                    "without_history": fixtures_without_history,
+                    "errors": history_errors,
+                    "markets": results_df,
+                    "fixture_reports": pd.DataFrame(fixture_reports)
                 }
 
         except Exception as error:
-
             st.error(f"Scanner error: {error}")
 
     scan = st.session_state.get("last_scan")
@@ -428,287 +248,243 @@ with tabs[0]:
     if scan:
 
         st.divider()
-
         st.subheader("Scan report")
 
         c1, c2, c3, c4 = st.columns(4)
 
         c1.metric(
-            "Fixtures",
+            "Fixtures loaded",
             scan["fixtures"]
         )
 
         c2.metric(
-            "Odds events",
-            scan["events"]
+            "Historical results",
+            scan["historical_results"]
         )
 
         c3.metric(
-            "Matched fixtures",
-            scan["matched"]
-        )
-
-        c4.metric(
-            "Analysed fixtures",
+            "Fixtures analysed",
             scan["analysed"]
         )
 
-        st.caption(
-            f'Historical results loaded: {scan["history"]} · '
-            f'Competitions returned by odds provider: '
-            f'{scan["competitions"]} · '
-            f'Fixtures with history errors: {scan["history_errors"]}'
+        c4.metric(
+            "Fixtures without history",
+            scan["without_history"]
         )
+
+        st.caption(
+            f'Date: {scan["date"]} · '
+            f'Fixture errors: {scan["errors"]}'
+        )
+
+        markets = scan["markets"]
 
         st.subheader(
-            f'Value recommendations: {len(scan["recommendations"])}'
+            f"Calculated market outcomes: {len(markets)}"
         )
 
-        if scan["recommendations"]:
-
-            display = []
-
-            for item in scan["recommendations"]:
-
-                display.append({
-                    "Match": (
-                        f'{item["home"]} vs {item["away"]}'
-                    ),
-                    "Market": item["market"],
-                    "Selection": item["selection"],
-                    "Line": item["line"],
-                    "Odds": round(item["odds"], 2),
-                    "Probability": (
-                        f'{item["probability"]:.1%}'
-                    ),
-                    "Fair odds": round(item["fair_odds"], 2),
-                    "Estimated EV": (
-                        f'{item["ev"]:.1f}%'
-                    ),
-                    "Sample": item["sample"],
-                    "Bookmaker": item["bookmaker"],
-                    "Confidence": item["confidence"],
-                    "Units": item["units"]
-                })
-
-            dataframe = pd.DataFrame(display)
+        if not markets.empty:
 
             st.dataframe(
-                dataframe,
+                markets,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Probability": st.column_config.ProgressColumn(
+                        "Probability",
+                        min_value=0,
+                        max_value=1,
+                        format="%.1%%"
+                    ),
+                    "Fair odds": st.column_config.NumberColumn(
+                        "Fair odds",
+                        format="%.2f"
+                    )
+                }
+            )
+
+            csv = markets.to_csv(index=False)
+
+            st.download_button(
+                "Download all fair odds (CSV)",
+                csv,
+                file_name="football_fair_odds.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        else:
+            st.warning(
+                "No markets could be calculated. The historical "
+                "statistics may be missing or insufficient."
+            )
+
+        with st.expander("Fixture-by-fixture report"):
+            st.dataframe(
+                scan["fixture_reports"],
                 use_container_width=True,
                 hide_index=True
             )
 
-            st.download_button(
-                "Download recommendations CSV",
-                dataframe.to_csv(index=False),
-                file_name="football_value_recommendations.csv",
-                mime="text/csv"
-            )
-
-        else:
-
-            st.info(
-                "No qualifying recommendations. "
-                "No bet is better than forcing a selection."
-            )
-
-        if scan["odds_errors"]:
-
-            with st.expander("Some odds requests were unavailable"):
-
-                for error in scan["odds_errors"][:20]:
-                    st.write(error)
-
 
 # ---------------------------------------------------------
-# RECOMMENDATIONS
+# FIXTURE ANALYSIS
 # ---------------------------------------------------------
 
 with tabs[1]:
 
-    st.subheader("Saved recommendations")
+    st.subheader("Filter calculated outcomes")
 
-    saved = storage.get_all()
+    scan = st.session_state.get("last_scan")
 
-    if saved:
+    if not scan or scan["markets"].empty:
+        st.info("Run the daily scanner first.")
+    else:
+        markets = scan["markets"].copy()
 
-        pending = [
-            item for item in saved
-            if item["status"] == "PENDING"
-        ]
-
-        st.metric(
-            "Pending recommendations",
-            len(pending)
+        match_options = sorted(
+            markets["Match"].dropna().unique().tolist()
         )
 
-        dataframe = pd.DataFrame(saved)
+        selected_match = st.selectbox(
+            "Select fixture",
+            match_options
+        )
+
+        fixture_markets = markets[
+            markets["Match"] == selected_match
+        ].copy()
+
+        market_options = sorted(
+            fixture_markets["Market"].dropna().unique().tolist()
+        )
+
+        selected_market = st.selectbox(
+            "Select market",
+            market_options
+        )
+
+        filtered = fixture_markets[
+            fixture_markets["Market"] == selected_market
+        ].copy()
 
         st.dataframe(
-            dataframe,
+            filtered,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config={
+                "Probability": st.column_config.ProgressColumn(
+                    "Probability",
+                    min_value=0,
+                    max_value=1,
+                    format="%.1%%"
+                ),
+                "Fair odds": st.column_config.NumberColumn(
+                    "Fair odds",
+                    format="%.2f"
+                )
+            }
         )
 
-        st.download_button(
-            "Download all recommendations",
-            dataframe.to_csv(index=False),
-            file_name="all_football_recommendations.csv",
-            mime="text/csv"
+        st.caption(
+            "Fair odds are calculated as 1 divided by the estimated "
+            "probability. They are model estimates, not guaranteed prices."
         )
-
-    else:
-
-        st.info("No saved recommendations yet.")
 
 
 # ---------------------------------------------------------
-# BET TRACKER
+# MARKET COVERAGE
 # ---------------------------------------------------------
 
 with tabs[2]:
 
-    st.subheader("Settle your bets")
+    st.subheader("Markets currently calculated")
 
-    saved = storage.get_all()
+    st.markdown("""
+### Match result
+- Full-time home win
+- Full-time draw
+- Full-time away win
+- Double chance: 1X, X2, 12
+- Draw no bet: home and away
 
-    pending = [
-        item for item in saved
-        if item["status"] == "PENDING"
-    ]
+### Goals
+- Both teams to score: yes/no
+- Full-time goals totals: 0.5, 1.5, 2.5, 3.5, 4.5
+- First-half goals totals, when historical data is available
+- Second-half goals totals, when historical data is available
+- Home and away team goals totals
 
-    if not pending:
+### Corners
+- Full-time match corners totals
+- Home team corners totals
+- Away team corners totals
+- First-half corners totals, when historical data is available
+- Second-half corners totals, when historical data is available
 
-        st.info("There are no pending bets.")
+### Yellow cards
+- Full-time match yellow-card totals
+- Home team yellow-card totals
+- Away team yellow-card totals
+- First-half yellow-card totals, when historical data is available
+- Second-half yellow-card totals, when historical data is available
+""")
 
-    else:
-
-        choices = {
-            (
-                f'#{item["id"]} '
-                f'{item["home"]} vs {item["away"]} · '
-                f'{item["market"]} · '
-                f'{item["selection"]}'
-            ): item["id"]
-            for item in pending
-        }
-
-        selected_bet = st.selectbox(
-            "Select bet",
-            list(choices.keys())
-        )
-
-        settlement = st.selectbox(
-            "Result",
-            ["WIN", "LOSS", "VOID"]
-        )
-
-        if st.button("Save result"):
-
-            storage.settle_bet(
-                choices[selected_bet],
-                settlement
-            )
-
-            st.success("Settlement saved.")
-            st.rerun()
+    st.warning(
+        "A market is displayed only when enough historical observations "
+        "are available. Missing statistics are not replaced with guesses."
+    )
 
 
 # ---------------------------------------------------------
-# PERFORMANCE
+# METHODOLOGY
 # ---------------------------------------------------------
 
 with tabs[3]:
 
-    st.subheader("Model performance")
-
-    performance = storage.get_performance()
-
-    a, b, c, d = st.columns(4)
-
-    a.metric(
-        "Settled bets",
-        performance["settled"]
-    )
-
-    b.metric(
-        "Win rate",
-        f'{performance["win_rate"]:.1%}'
-    )
-
-    c.metric(
-        "Profit",
-        f'{performance["profit"]:+.2f} units'
-    )
-
-    d.metric(
-        "ROI",
-        f'{performance["roi"]:.1%}'
-    )
-
-    st.caption(
-        "Performance uses manually settled bets. "
-        "Void bets are excluded from staked units."
-    )
-
-
-# ---------------------------------------------------------
-# SETTINGS AND COVERAGE
-# ---------------------------------------------------------
-
-with tabs[4]:
-
-    st.subheader("Market coverage")
+    st.subheader("How the model calculates fair odds")
 
     st.markdown("""
-### Markets requested from the odds provider
+### 1. Historical data
 
-- Match result: 1X2 and three-way result.
-- Double chance.
-- Draw no bet.
-- Match handicaps.
-- Match goals totals and alternate totals.
-- Team goals totals.
-- Both teams to score.
-- First-half and second-half results and totals.
-- First-half and second-half BTTS.
-- Match corners and alternate corner totals.
-- Team corners.
-- First-half and second-half corner totals.
-- Match cards and alternate card totals.
-- Team cards.
-- First-half and second-half card totals.
+The model retrieves completed matches from GOAL API and identifies
+historical games involving the two teams in each selected fixture.
 
-### Important model limitations
+### 2. Match result probabilities
 
-The application only recommends markets for which it can calculate a probability from the historical data it successfully retrieves.
+Full-time result probabilities use a Poisson-style goal model based
+on the teams' historical scoring and conceding records.
 
-The current probability engine includes:
-- Full-time 1X2.
-- Full-time BTTS.
-- Full-time goals over/under 2.5.
-- Empirical full-time corners totals.
-- Empirical full-time team corners totals.
-- Empirical full-time yellow-card totals.
-- Empirical full-time team yellow-card totals.
-- Empirical first-half and second-half totals when the API returns those statistics.
+### 3. Corners and yellow cards
 
-Some markets requested above are not yet modelled. These include Asian and European handicaps, first/second-half 1X2 and first/second-half BTTS. They are skipped rather than assigned a guessed probability.
+Totals and team totals use historical match observations, with
+Laplace smoothing to reduce extreme estimates from small samples.
 
-The quality of corners and card predictions depends on whether the GOAL API returns the relevant statistics in a format the parser recognizes. Check the first scan results before relying on them.
+### 4. Fair odds
 
-### Confidence and units
+The calculation is:
 
-- High: at least 12 historical observations and estimated EV of at least 10% — 2 units.
-- Medium: at least 8 observations and estimated EV of at least 6% — 1 unit.
-- Low: at least 6 observations and estimated EV of at least 3% — 0.5 units.
-- Otherwise: no recommendation.
+`Fair odds = 1 / estimated probability`
 
-These are screening thresholds, not proof that the probabilities are calibrated or profitable.
-    """)
+Example:
 
-    st.warning(
-        "This is a research baseline. Backtest and validate every market "
-        "before risking real money. Estimated positive EV is not a guarantee."
-    )    
+- Estimated probability: 60%
+- Fair odds: 1.67
+
+This is the model's estimated fair price before comparing it with
+a bookmaker's offered odds.
+
+### 5. Sample confidence
+
+- Higher sample: 15 or more observations
+- Moderate sample: 10–14 observations
+- Limited sample: 6–9 observations
+- Insufficient data: fewer than 6 observations
+
+Sample size is not proof of predictive accuracy.
+
+### Important
+
+This is a statistical baseline, not a calibrated or independently
+validated betting model. Backtesting and probability calibration
+are necessary before treating its estimates as reliable.
