@@ -1,3 +1,4 @@
+
 import math
 import re
 
@@ -14,16 +15,22 @@ def first(data, keys, default=None):
 
 
 def team_names(fixture):
-    home = first(fixture, ["homeTeam", "home_team", "home"])
-    away = first(fixture, ["awayTeam", "away_team", "away"])
+    home = first(
+        fixture,
+        ["homeTeam", "home_team", "home", "localteam"]
+    )
+    away = first(
+        fixture,
+        ["awayTeam", "away_team", "away", "visitorteam"]
+    )
 
     def name(value):
         if isinstance(value, dict):
             return first(
                 value,
-                ["name", "teamName", "shortName"],
+                ["name", "teamName", "shortName", "displayName"],
                 ""
-            )
+            ) or ""
 
         return str(value or "")
 
@@ -33,47 +40,116 @@ def team_names(fixture):
 def fixture_id(fixture):
     return first(
         fixture,
-        ["id", "fixtureId", "fixture_id", "matchId"]
+        ["id", "fixtureId", "fixture_id", "matchId", "match_id"]
     )
 
 
 def numeric(value):
     try:
         if isinstance(value, dict):
-            value = first(value, ["total", "score", "value"])
+            value = first(
+                value,
+                ["total", "score", "value", "goals"]
+            )
 
-        return float(value)
-    except Exception:
+        if value is None or value == "":
+            return None
+
+        return float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
         return None
 
 
 def score(fixture):
-    data = first(
+    """
+    GOAL API normally returns homeScore and awayScore directly
+    on the fixture object.
+
+    Older code only checked a nested score object. If that object
+    was missing, it never checked the direct score fields.
+    """
+
+    if not isinstance(fixture, dict):
+        return None
+
+    # First check the direct GOAL API fields.
+    home = first(
         fixture,
-        ["score", "scores", "result"],
-        {}
+        [
+            "homeScore",
+            "homeTeamScore",
+            "home_score",
+            "home_team_score",
+            "goalsHome",
+            "goals_home"
+        ]
     )
 
-    if isinstance(data, dict):
-        home = first(
-            data,
-            ["home", "homeScore", "home_score"]
+    away = first(
+        fixture,
+        [
+            "awayScore",
+            "awayTeamScore",
+            "away_score",
+            "away_team_score",
+            "goalsAway",
+            "goals_away"
+        ]
+    )
+
+    # Then check nested score/result formats if necessary.
+    if home is None or away is None:
+        data = first(
+            fixture,
+            ["score", "scores", "result", "fullTimeScore"],
+            {}
         )
 
-        away = first(
-            data,
-            ["away", "awayScore", "away_score"]
-        )
+        if isinstance(data, dict):
+            if home is None:
+                home = first(
+                    data,
+                    [
+                        "home",
+                        "homeScore",
+                        "home_score",
+                        "homeTeam",
+                        "homeGoals"
+                    ]
+                )
 
-        if isinstance(home, dict):
-            home = first(home, ["total", "score"])
+            if away is None:
+                away = first(
+                    data,
+                    [
+                        "away",
+                        "awayScore",
+                        "away_score",
+                        "awayTeam",
+                        "awayGoals"
+                    ]
+                )
 
-        if isinstance(away, dict):
-            away = first(away, ["total", "score"])
+            # Some APIs nest the full-time score.
+            if home is None or away is None:
+                nested = first(
+                    data,
+                    ["fullTime", "full_time", "ft", "current"],
+                    {}
+                )
 
-    else:
-        home = first(fixture, ["homeScore", "home_score"])
-        away = first(fixture, ["awayScore", "away_score"])
+                if isinstance(nested, dict):
+                    if home is None:
+                        home = first(
+                            nested,
+                            ["home", "homeScore", "home_score"]
+                        )
+
+                    if away is None:
+                        away = first(
+                            nested,
+                            ["away", "awayScore", "away_score"]
+                        )
 
     home = numeric(home)
     away = numeric(away)
@@ -243,7 +319,6 @@ def empirical_probability(values, line, side):
     else:
         return None
 
-    # Laplace smoothing reduces extreme probabilities from small samples.
     return (wins + 1) / (decisive + 2)
 
 
@@ -302,7 +377,6 @@ def analyse_fixture(fixture, history):
 
     goals = goal_model(home, away, history)
 
-    # Full-time 1X2 and derived result markets.
     if goals:
         add_market(
             output, home, away, "Full-time result",
@@ -357,7 +431,6 @@ def analyse_fixture(fixture, history):
             "No", goals["btts_no"], goals["sample"]
         )
 
-    # Historical totals markets.
     market_definitions = [
         ("goals", "Full-time goals", [0.5, 1.5, 2.5, 3.5, 4.5]),
         ("corners", "Full-time corners", [6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5]),
@@ -370,20 +443,7 @@ def analyse_fixture(fixture, history):
         ("second_yellow", "Second-half yellow cards", [0.5, 1.5, 2.5, 3.5])
     ]
 
-    field_map = {
-        "goals": "goals",
-        "corners": "corners",
-        "yellow": "yellow",
-        "first_goals": "first_goals",
-        "second_goals": "second_goals",
-        "first_corners": "first_corners",
-        "second_corners": "second_corners",
-        "first_yellow": "first_yellow",
-        "second_yellow": "second_yellow"
-    }
-
-    for field_key, market_name, lines in market_definitions:
-        field = field_map[field_key]
+    for field, market_name, lines in market_definitions:
         values = historical_values(history, field)
 
         for line in lines:
@@ -405,7 +465,6 @@ def analyse_fixture(fixture, history):
                     line
                 )
 
-    # Team totals: full-time goals, corners and yellow cards.
     team_markets = [
         ("goals", "Home team goals", home, [0.5, 1.5, 2.5, 3.5]),
         ("goals", "Away team goals", away, [0.5, 1.5, 2.5, 3.5]),
@@ -437,4 +496,4 @@ def analyse_fixture(fixture, history):
                     line
                 )
 
-    return output    
+    return output
