@@ -1,4 +1,5 @@
 import re
+
 from model_engine import team_names, fixture_id, score
 
 
@@ -7,7 +8,6 @@ def normalize(value):
 
 
 def number(value):
-
     if isinstance(value, dict):
         for key in ("value", "total", "count", "score"):
             if value.get(key) is not None:
@@ -40,7 +40,6 @@ ALIASES = {
 
 
 def classify_stat(label):
-
     label = normalize(label)
 
     for category, names in ALIASES.items():
@@ -51,7 +50,6 @@ def classify_stat(label):
 
 
 def extract_team_stats(payload, home_name, away_name):
-
     result = {
         "home": {},
         "away": {}
@@ -61,7 +59,6 @@ def extract_team_stats(payload, home_name, away_name):
     away_norm = normalize(away_name)
 
     def walk(node, inherited_team=None):
-
         if isinstance(node, list):
             for item in node:
                 walk(item, inherited_team)
@@ -107,14 +104,16 @@ def extract_team_stats(payload, home_name, away_name):
 
             if category:
                 value = number(
-                    node.get("value", node.get("total", node.get("count")))
+                    node.get(
+                        "value",
+                        node.get("total", node.get("count"))
+                    )
                 )
 
                 if value is not None:
                     result[side][category] = value
 
         for key, value in node.items():
-
             category = classify_stat(key)
 
             if category and side:
@@ -126,12 +125,10 @@ def extract_team_stats(payload, home_name, away_name):
             walk(value, team)
 
     walk(payload)
-
     return result
 
 
 def extract_cards(payload, home_name, away_name):
-
     result = {
         "home": 0.0,
         "away": 0.0
@@ -141,7 +138,6 @@ def extract_cards(payload, home_name, away_name):
     away_norm = normalize(away_name)
 
     def walk(node):
-
         if isinstance(node, list):
             for item in node:
                 walk(item)
@@ -151,7 +147,12 @@ def extract_cards(payload, home_name, away_name):
             return
 
         card_type = normalize(
-            str(node.get("type", node.get("card", node.get("name", ""))))
+            str(
+                node.get(
+                    "type",
+                    node.get("card", node.get("name", ""))
+                )
+            )
         )
 
         is_yellow = (
@@ -160,7 +161,6 @@ def extract_cards(payload, home_name, away_name):
         )
 
         if is_yellow:
-
             team = node.get("team")
 
             if isinstance(team, dict):
@@ -179,28 +179,36 @@ def extract_cards(payload, home_name, away_name):
                 walk(value)
 
     walk(payload)
-
     return result
 
 
-def fixture_history_id(fixture):
-    return fixture_id(fixture)
-
-
 def completed_fixture(fixture):
-
     status = str(
         fixture.get("status", fixture.get("matchStatus", ""))
     ).lower()
 
-    if any(x in status for x in ("finished", "full_time", "completed", "ft")):
+    if any(
+        x in status
+        for x in ("finished", "full_time", "completed", "ft")
+    ):
         return True
 
     return score(fixture) is not None
 
 
-def build_history(api, selected_fixture, results, history_limit=12):
+def fixture_date(fixture):
+    return str(
+        fixture.get(
+            "date",
+            fixture.get(
+                "matchDate",
+                fixture.get("utcDate", "")
+            )
+        )
+    )
 
+
+def build_history(api, selected_fixture, results, history_limit=10):
     home, away = team_names(selected_fixture)
 
     targets = {
@@ -211,7 +219,6 @@ def build_history(api, selected_fixture, results, history_limit=12):
     relevant = []
 
     for fixture in results:
-
         if not completed_fixture(fixture):
             continue
 
@@ -221,19 +228,17 @@ def build_history(api, selected_fixture, results, history_limit=12):
             relevant.append(fixture)
 
     relevant.sort(
-        key=lambda x: str(
-            x.get("date", x.get("matchDate", x.get("utcDate", "")))
-        ),
+        key=fixture_date,
         reverse=True
     )
 
+    # Keep recent matches involving either selected team.
     relevant = relevant[:history_limit * 2]
 
     history = []
 
     for fixture in relevant:
-
-        fid = fixture_history_id(fixture)
+        fid = fixture_id(fixture)
 
         if fid is None:
             continue
@@ -241,7 +246,7 @@ def build_history(api, selected_fixture, results, history_limit=12):
         h, a = team_names(fixture)
         goals = score(fixture)
 
-        if goals is None:
+        if not h or not a or goals is None:
             continue
 
         try:
@@ -269,14 +274,15 @@ def build_history(api, selected_fixture, results, history_limit=12):
         second = extract_team_stats(second_stats, h, a)
         cards = extract_cards(card_data, h, a)
 
-        # If card events are not returned, use statistics values when available.
+        # Use the full-time statistics endpoint if card events are absent.
         if cards["home"] == 0 and cards["away"] == 0:
-            cards["home"] = full["home"].get("yellow", 0)
-            cards["away"] = full["away"].get("yellow", 0)
+            cards["home"] = full["home"].get("yellow")
+            cards["away"] = full["away"].get("yellow")
 
         history.append({
             "home": h,
             "away": a,
+
             "home_goals": goals[0],
             "away_goals": goals[1],
 
@@ -288,16 +294,19 @@ def build_history(api, selected_fixture, results, history_limit=12):
 
             "home_first_corners": first["home"].get("corners"),
             "away_first_corners": first["away"].get("corners"),
+
             "home_second_corners": second["home"].get("corners"),
             "away_second_corners": second["away"].get("corners"),
 
             "home_first_yellow": first["home"].get("yellow"),
             "away_first_yellow": first["away"].get("yellow"),
+
             "home_second_yellow": second["home"].get("yellow"),
             "away_second_yellow": second["away"].get("yellow"),
 
             "home_first_goals": first["home"].get("goals"),
             "away_first_goals": first["away"].get("goals"),
+
             "home_second_goals": second["home"].get("goals"),
             "away_second_goals": second["away"].get("goals")
         })
