@@ -1,3 +1,4 @@
+
 import sqlite3
 from pathlib import Path
 from datetime import datetime
@@ -6,11 +7,7 @@ DATABASE = Path("data/value_finder.db")
 
 
 def connect():
-
-    DATABASE.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(DATABASE)
     connection.row_factory = sqlite3.Row
@@ -38,16 +35,13 @@ def connect():
     """)
 
     connection.commit()
-
     return connection
 
 
 def save_recommendations(recommendations, fixture_date):
-
     connection = connect()
 
     for item in recommendations:
-
         connection.execute("""
             INSERT INTO recommendations (
                 created_at,
@@ -71,19 +65,19 @@ def save_recommendations(recommendations, fixture_date):
         """, (
             datetime.utcnow().isoformat(),
             fixture_date,
-            item["home"],
-            item["away"],
-            item["market"],
-            item["selection"],
-            item["line"],
-            item["bookmaker"],
-            item["odds"],
-            item["probability"],
-            item["fair_odds"],
-            item["ev"],
-            item["sample"],
-            item["confidence"],
-            item["units"]
+            item.get("home", ""),
+            item.get("away", ""),
+            item.get("market", ""),
+            item.get("selection", ""),
+            item.get("line"),
+            item.get("bookmaker", ""),
+            item.get("odds", 0),
+            item.get("probability", 0),
+            item.get("fair_odds", 0),
+            item.get("ev", 0),
+            item.get("sample", 0),
+            item.get("confidence", ""),
+            item.get("units", 0)
         ))
 
     connection.commit()
@@ -91,7 +85,6 @@ def save_recommendations(recommendations, fixture_date):
 
 
 def get_all():
-
     connection = connect()
 
     result = connection.execute("""
@@ -105,8 +98,11 @@ def get_all():
     return [dict(row) for row in result]
 
 
-def settle_bet(bet_id, status):
+def get_recommendations():
+    return get_all()
 
+
+def settle_bet(bet_id, status):
     if status not in ("WIN", "LOSS", "VOID"):
         raise ValueError("Invalid settlement status.")
 
@@ -122,13 +118,16 @@ def settle_bet(bet_id, status):
     connection.close()
 
 
-def get_performance():
+def settle_recommendation(bet_id, status):
+    settle_bet(bet_id, status)
 
+
+def get_performance():
     bets = get_all()
 
     settled = [
         bet for bet in bets
-        if bet["status"] in ("WIN", "LOSS", "VOID")
+        if bet.get("status") in ("WIN", "LOSS", "VOID")
     ]
 
     wins = sum(
@@ -145,20 +144,30 @@ def get_performance():
     staked = 0.0
 
     for bet in settled:
+        units = float(bet.get("units") or 0)
+        odds = float(bet.get("odds") or 0)
 
         if bet["status"] == "WIN":
-            profit += bet["units"] * (bet["odds"] - 1)
-            staked += bet["units"]
+            profit += units * (odds - 1)
+            staked += units
 
         elif bet["status"] == "LOSS":
-            profit -= bet["units"]
-            staked += bet["units"]
+            profit -= units
+            staked += units
 
     return {
         "settled": len(settled),
         "wins": wins,
         "losses": losses,
-        "win_rate": wins / (wins + losses) if wins + losses else 0,
+        "win_rate": (
+            wins / (wins + losses)
+            if wins + losses else 0
+        ),
         "profit": profit,
         "roi": profit / staked if staked else 0
+    }
+
+
+def performance():
+    return get_performance()
             }
