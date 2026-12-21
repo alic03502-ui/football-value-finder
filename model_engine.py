@@ -3,7 +3,6 @@ import re
 
 
 def first(data, keys, default=None):
-
     if not isinstance(data, dict):
         return default
 
@@ -15,14 +14,16 @@ def first(data, keys, default=None):
 
 
 def team_names(fixture):
-
     home = first(fixture, ["homeTeam", "home_team", "home"])
     away = first(fixture, ["awayTeam", "away_team", "away"])
 
     def name(value):
-
         if isinstance(value, dict):
-            return first(value, ["name", "teamName", "shortName"], "")
+            return first(
+                value,
+                ["name", "teamName", "shortName"],
+                ""
+            )
 
         return str(value or "")
 
@@ -30,11 +31,13 @@ def team_names(fixture):
 
 
 def fixture_id(fixture):
-    return first(fixture, ["id", "fixtureId", "fixture_id", "matchId"])
+    return first(
+        fixture,
+        ["id", "fixtureId", "fixture_id", "matchId"]
+    )
 
 
 def numeric(value):
-
     try:
         if isinstance(value, dict):
             value = first(value, ["total", "score", "value"])
@@ -45,13 +48,22 @@ def numeric(value):
 
 
 def score(fixture):
-
-    data = first(fixture, ["score", "scores", "result"], {})
+    data = first(
+        fixture,
+        ["score", "scores", "result"],
+        {}
+    )
 
     if isinstance(data, dict):
+        home = first(
+            data,
+            ["home", "homeScore", "home_score"]
+        )
 
-        home = first(data, ["home", "homeScore", "home_score"])
-        away = first(data, ["away", "awayScore", "away_score"])
+        away = first(
+            data,
+            ["away", "awayScore", "away_score"]
+        )
 
         if isinstance(home, dict):
             home = first(home, ["total", "score"])
@@ -60,7 +72,6 @@ def score(fixture):
             away = first(away, ["total", "score"])
 
     else:
-
         home = first(fixture, ["homeScore", "home_score"])
         away = first(fixture, ["awayScore", "away_score"])
 
@@ -77,60 +88,47 @@ def norm(value):
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 
-def poisson_prob(k, lam):
-
-    return (
-        math.exp(-lam)
-        * (lam ** k)
-        / math.factorial(k)
-    )
-
-
 def poisson_distribution(lam, maximum=12):
+    values = []
 
-    values = [
-        poisson_prob(i, lam)
-        for i in range(maximum + 1)
-    ]
+    for i in range(maximum + 1):
+        values.append(
+            math.exp(-lam) * (lam ** i) / math.factorial(i)
+        )
 
     total = sum(values)
+
+    if total <= 0:
+        return []
 
     return [x / total for x in values]
 
 
 def goal_model(home, away, history):
-
     home_rows = []
     away_rows = []
 
     for row in history:
-
         h = norm(row["home"])
         a = norm(row["away"])
 
         if h == norm(home):
-
             home_rows.append((
                 row["home_goals"],
                 row["away_goals"]
             ))
-
         elif a == norm(home):
-
             home_rows.append((
                 row["away_goals"],
                 row["home_goals"]
             ))
 
         if h == norm(away):
-
             away_rows.append((
                 row["home_goals"],
                 row["away_goals"]
             ))
-
         elif a == norm(away):
-
             away_rows.append((
                 row["away_goals"],
                 row["home_goals"]
@@ -171,25 +169,23 @@ def goal_model(home, away, history):
     }
 
     for h, ph in enumerate(hp):
-
         for a, pa in enumerate(ap):
-
-            p = ph * pa
+            probability = ph * pa
 
             if h > a:
-                outcomes["home"] += p
+                outcomes["home"] += probability
             elif h == a:
-                outcomes["draw"] += p
+                outcomes["draw"] += probability
             else:
-                outcomes["away"] += p
+                outcomes["away"] += probability
 
             if h > 0 and a > 0:
-                outcomes["btts_yes"] += p
+                outcomes["btts_yes"] += probability
 
             if h + a >= 3:
-                outcomes["over_2_5"] += p
+                outcomes["over_2_5"] += probability
             else:
-                outcomes["under_2_5"] += p
+                outcomes["under_2_5"] += probability
 
     outcomes["btts_no"] = 1 - outcomes["btts_yes"]
     outcomes["sample"] = min(len(home_rows), len(away_rows))
@@ -200,13 +196,10 @@ def goal_model(home, away, history):
 
 
 def historical_values(history, field, team=None):
-
     values = []
 
     for row in history:
-
         if team is None:
-
             h = row.get("home_" + field)
             a = row.get("away_" + field)
 
@@ -214,7 +207,6 @@ def historical_values(history, field, team=None):
                 values.append(float(h) + float(a))
 
         else:
-
             if norm(row["home"]) == norm(team):
                 value = row.get("home_" + field)
             elif norm(row["away"]) == norm(team):
@@ -229,182 +221,220 @@ def historical_values(history, field, team=None):
 
 
 def empirical_probability(values, line, side):
-
     values = [
-        float(v)
-        for v in values
-        if v is not None
+        float(value)
+        for value in values
+        if value is not None
     ]
 
     if len(values) < 6:
         return None
 
-    if side == "over":
-        wins = sum(v > line for v in values)
-    elif side == "under":
-        wins = sum(v < line for v in values)
-    else:
-        return None
-
-    # Exclude pushes from the denominator.
-    pushes = sum(v == line for v in values)
+    pushes = sum(value == line for value in values)
     decisive = len(values) - pushes
 
     if decisive < 6:
         return None
 
-    # Laplace smoothing.
+    if side == "over":
+        wins = sum(value > line for value in values)
+    elif side == "under":
+        wins = sum(value < line for value in values)
+    else:
+        return None
+
+    # Laplace smoothing reduces extreme probabilities from small samples.
     return (wins + 1) / (decisive + 2)
 
 
-def confidence_and_units(probability, odds, sample):
+def fair_odds(probability):
+    if probability is None or probability <= 0:
+        return None
 
-    ev = (probability * odds - 1) * 100
-
-    if sample >= 12 and ev >= 10:
-        return "High", 2.0
-
-    if sample >= 8 and ev >= 6:
-        return "Medium", 1.0
-
-    if sample >= 6 and ev >= 3:
-        return "Low", 0.5
-
-    return "No bet", 0.0
+    return 1 / probability
 
 
-def probability_for_market(
-    market_key,
-    selection,
-    point,
-    description,
+def confidence_label(sample):
+    if sample >= 15:
+        return "Higher sample"
+    if sample >= 10:
+        return "Moderate sample"
+    if sample >= 6:
+        return "Limited sample"
+    return "Insufficient data"
+
+
+def add_market(
+    output,
     home,
     away,
-    history,
-    goals
+    market,
+    selection,
+    probability,
+    sample,
+    line=None
 ):
+    if probability is None:
+        return
 
-    key = norm(market_key)
-    selection_norm = norm(selection)
-    description_norm = norm(description)
+    if probability <= 0 or probability >= 1:
+        return
 
-    # Match result.
-    if key in ("h2h", "h2h3way") and goals:
+    output.append({
+        "Match": f"{home} vs {away}",
+        "Market": market,
+        "Selection": selection,
+        "Line": line if line is not None else "-",
+        "Probability": probability,
+        "Fair odds": fair_odds(probability),
+        "Sample": sample,
+        "Data confidence": confidence_label(sample)
+    })
 
-        if selection_norm in ("home", "1"):
-            return goals["home"], goals["sample"]
 
-        if selection_norm in ("draw", "x"):
-            return goals["draw"], goals["sample"]
+def analyse_fixture(fixture, history):
+    home, away = team_names(fixture)
 
-        if selection_norm in ("away", "2"):
-            return goals["away"], goals["sample"]
+    if not home or not away or not history:
+        return []
 
-    # Double chance.
-    if key == "doublechance" and goals:
+    output = []
 
-        if "homeordraw" in selection_norm or selection_norm == "1x":
-            return goals["home"] + goals["draw"], goals["sample"]
+    goals = goal_model(home, away, history)
 
-        if "draworaway" in selection_norm or selection_norm == "x2":
-            return goals["draw"] + goals["away"], goals["sample"]
+    # Full-time 1X2 and derived result markets.
+    if goals:
+        add_market(
+            output, home, away, "Full-time result",
+            "Home win", goals["home"], goals["sample"]
+        )
 
-        if "homeoraway" in selection_norm or selection_norm == "12":
-            return goals["home"] + goals["away"], goals["sample"]
+        add_market(
+            output, home, away, "Full-time result",
+            "Draw", goals["draw"], goals["sample"]
+        )
 
-    # Draw no bet.
-    if key == "drawnobet" and goals:
+        add_market(
+            output, home, away, "Full-time result",
+            "Away win", goals["away"], goals["sample"]
+        )
+
+        add_market(
+            output, home, away, "Double chance",
+            "1X", goals["home"] + goals["draw"], goals["sample"]
+        )
+
+        add_market(
+            output, home, away, "Double chance",
+            "X2", goals["draw"] + goals["away"], goals["sample"]
+        )
+
+        add_market(
+            output, home, away, "Double chance",
+            "12", goals["home"] + goals["away"], goals["sample"]
+        )
 
         denominator = goals["home"] + goals["away"]
 
-        if denominator <= 0:
-            return None, 0
+        if denominator > 0:
+            add_market(
+                output, home, away, "Draw no bet",
+                "Home", goals["home"] / denominator, goals["sample"]
+            )
 
-        if selection_norm == "home":
-            return goals["home"] / denominator, goals["sample"]
+            add_market(
+                output, home, away, "Draw no bet",
+                "Away", goals["away"] / denominator, goals["sample"]
+            )
 
-        if selection_norm == "away":
-            return goals["away"] / denominator, goals["sample"]
+        add_market(
+            output, home, away, "Both teams to score",
+            "Yes", goals["btts_yes"], goals["sample"]
+        )
 
-    # BTTS.
-    if "btts" in key and goals:
+        add_market(
+            output, home, away, "Both teams to score",
+            "No", goals["btts_no"], goals["sample"]
+        )
 
-        if selection_norm == "yes":
-            return goals["btts_yes"], goals["sample"]
+    # Historical totals markets.
+    market_definitions = [
+        ("goals", "Full-time goals", [0.5, 1.5, 2.5, 3.5, 4.5]),
+        ("corners", "Full-time corners", [6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5]),
+        ("yellow", "Full-time yellow cards", [1.5, 2.5, 3.5, 4.5, 5.5, 6.5]),
+        ("first_goals", "First-half goals", [0.5, 1.5, 2.5]),
+        ("second_goals", "Second-half goals", [0.5, 1.5, 2.5]),
+        ("first_corners", "First-half corners", [2.5, 3.5, 4.5, 5.5, 6.5]),
+        ("second_corners", "Second-half corners", [2.5, 3.5, 4.5, 5.5, 6.5]),
+        ("first_yellow", "First-half yellow cards", [0.5, 1.5, 2.5, 3.5]),
+        ("second_yellow", "Second-half yellow cards", [0.5, 1.5, 2.5, 3.5])
+    ]
 
-        if selection_norm == "no":
-            return goals["btts_no"], goals["sample"]
+    field_map = {
+        "goals": "goals",
+        "corners": "corners",
+        "yellow": "yellow",
+        "first_goals": "first_goals",
+        "second_goals": "second_goals",
+        "first_corners": "first_corners",
+        "second_corners": "second_corners",
+        "first_yellow": "first_yellow",
+        "second_yellow": "second_yellow"
+    }
 
-    # Identify statistic and time period.
-    period = "full"
-
-    if "1sthalf" in key or "firsthalf" in key:
-        period = "first"
-
-    elif "2ndhalf" in key or "secondhalf" in key:
-        period = "second"
-
-    if "corner" in key:
-        stat = "corners"
-
-    elif "card" in key:
-        stat = "yellow"
-
-    elif "total" in key or "spread" in key:
-        stat = "goals"
-
-    else:
-        stat = None
-
-    if stat is None:
-        return None, 0
-
-    if point is None:
-        return None, 0
-
-    try:
-        line = float(point)
-    except Exception:
-        return None, 0
-
-    side = "over" if selection_norm == "over" else (
-        "under" if selection_norm == "under" else None
-    )
-
-    if side is None:
-        return None, 0
-
-    # Select historical fields.
-    if stat == "corners":
-        suffix = "" if period == "full" else "_" + period
-        field = "corners" if period == "full" else period + "_corners"
-
-    elif stat == "yellow":
-        suffix = "" if period == "full" else "_" + period
-        field = "yellow" if period == "full" else period + "_yellow"
-
-    else:
-        field = "goals" if period == "full" else period + "_goals"
-
-    # Team totals use the team named in the bookmaker outcome description.
-    team = None
-
-    if "teamtotal" in key:
-
-        if norm(home) in description_norm:
-            team = home
-        elif norm(away) in description_norm:
-            team = away
-
-        if team is None:
-            return None, 0
-
-        values = historical_values(history, field, team)
-
-    else:
-
+    for field_key, market_name, lines in market_definitions:
+        field = field_map[field_key]
         values = historical_values(history, field)
 
-    probability = empirical_probability(values, line, side)
+        for line in lines:
+            for side in ("over", "under"):
+                probability = empirical_probability(
+                    values,
+                    line,
+                    side
+                )
 
-    return probability, len(values)
+                add_market(
+                    output,
+                    home,
+                    away,
+                    market_name,
+                    side.title(),
+                    probability,
+                    len(values),
+                    line
+                )
+
+    # Team totals: full-time goals, corners and yellow cards.
+    team_markets = [
+        ("goals", "Home team goals", home, [0.5, 1.5, 2.5, 3.5]),
+        ("goals", "Away team goals", away, [0.5, 1.5, 2.5, 3.5]),
+        ("corners", "Home team corners", home, [1.5, 2.5, 3.5, 4.5, 5.5, 6.5]),
+        ("corners", "Away team corners", away, [1.5, 2.5, 3.5, 4.5, 5.5, 6.5]),
+        ("yellow", "Home team yellow cards", home, [0.5, 1.5, 2.5, 3.5]),
+        ("yellow", "Away team yellow cards", away, [0.5, 1.5, 2.5, 3.5])
+    ]
+
+    for field, market_name, team, lines in team_markets:
+        values = historical_values(history, field, team)
+
+        for line in lines:
+            for side in ("over", "under"):
+                probability = empirical_probability(
+                    values,
+                    line,
+                    side
+                )
+
+                add_market(
+                    output,
+                    home,
+                    away,
+                    market_name,
+                    side.title(),
+                    probability,
+                    len(values),
+                    line
+                )
+
+    return output    
